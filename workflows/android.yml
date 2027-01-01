@@ -1,0 +1,79 @@
+name: Build Android APK
+
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v5
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v5
+        with:
+          node-version: '22'
+      
+
+      - name: Setup Java
+        uses: actions/setup-java@v5
+        with:
+          distribution: 'temurin'
+          java-version: '21'
+
+      - name: Install dependencies
+        run: |
+          if [ -f package-lock.json ]; then
+            npm ci
+          elif [ -f package.json ]; then
+            npm install
+          fi
+
+      - name: Create Android project, add Adhan sound and alarm permission
+        run: |
+          rm -f public/wird.apk
+          [ -d android ] || npx cap add android
+          npx cap sync android
+          # WIRD icon and opening screen instead of the Capacitor defaults
+          find android/app/src/main/res -name splash.png -delete
+          cp -r android-res/. android/app/src/main/res/
+          mkdir -p android/app/src/main/res/raw
+          curl -fL https://cdn.aladhan.com/audio/adhans/a1.mp3 -o android/app/src/main/res/raw/adhan.mp3
+          for f in public/sounds/*.mp3; do [ -f "$f" ] && cp "$f" android/app/src/main/res/raw/ || true; done
+          M=android/app/src/main/AndroidManifest.xml
+          sed -i 's|</manifest>|<uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" /><uses-permission android:name="android.permission.USE_EXACT_ALARM" /></manifest>|' $M
+
+      - name: Build Android APK
+        run: |
+          if [ -d android ]; then
+            cd android
+            chmod +x gradlew
+            ./gradlew assembleDebug
+          else
+            echo "No android/ folder found in repository."
+            exit 1
+          fi
+
+      - name: Publish APK to the website download button
+        run: |
+          cp android/app/build/outputs/apk/debug/app-debug.apk public/wird.apk
+          git config user.name github-actions
+          git config user.email github-actions@users.noreply.github.com
+          git add -f public/wird.apk
+          git commit -m "Update Android APK"
+          git pull --rebase
+          git push
+
+      - name: Upload APK artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: wird-android-apk
+          path: android/app/build/outputs/apk/debug/*.apk
+          if-no-files-found: ignore
